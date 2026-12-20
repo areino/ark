@@ -84,13 +84,13 @@ def size_of(url):
 MANIFEST = ".ark-manifest.json"
 MAP_MAX_AGE_DAYS = 90
 LLAMA_MAX_AGE_DAYS = 120
-LLAMA_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+LLAMA_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"   # newest first
 # Prebuilt llama.cpp (CPU builds; no compiler needed). Names follow the project's release workflow.
-LLAMA_ASSETS = {
-    "Linux x64": r"llama-b\d+-bin-ubuntu-x64\.(?:tar\.gz|zip)",
-    "macOS Apple Silicon": r"llama-b\d+-bin-macos-arm64\.(?:tar\.gz|zip)",
-    "macOS Intel": r"llama-b\d+-bin-macos-x64\.(?:tar\.gz|zip)",
-    "Windows x64": r"llama-b\d+-bin-win-cpu-x64\.zip",
+LLAMA_ASSETS = {   # label: (slot token, filename pattern)
+    "Linux x64": ("ubuntu", r"llama-b\d+-bin-ubuntu(?:-cpu)?-x64\.(?:tar\.gz|zip)"),
+    "macOS Apple Silicon": ("macos-arm64", r"llama-b\d+-bin-macos-arm64\.(?:tar\.gz|zip)"),
+    "macOS Intel": ("macos-x64", r"llama-b\d+-bin-macos-x64\.(?:tar\.gz|zip)"),
+    "Windows x64": ("win", r"llama-b\d+-bin-win-cpu-x64\.zip"),
 }
 _llama_release = {}
 
@@ -103,8 +103,16 @@ def item(group, url, name=None, algo=None, digest=None, size=None, slot=None):
     return dict(group=group, url=url, name=name, slot=slot or slot_of(name), algo=algo,
                 digest=digest, size=size_of(url) if size is None else size)
 
+_listings = {}
+def listing_of(url):
+    """Fetch a folder listing once per run; the big Kiwix folders take a while."""
+    if url not in _listings:
+        print(f"    fetching folder listing {url} (large folders can take a minute) ...", flush=True)
+        _listings[url] = text(url)
+    return _listings[url]
+
 def kiwix(group, folder, pattern):
-    listing = text(f"{KIWIX}/{folder}/")
+    listing = listing_of(f"{KIWIX}/{folder}/")
     found = [(m.group(1), unquote(h)) for h in re.findall(r'href="([^"]+)"', listing)
              if (m := re.fullmatch(pattern, unquote(h)))]
     if not found:
@@ -115,7 +123,7 @@ def kiwix(group, folder, pattern):
 
 def release(group, folder, patterns):
     base = f"{RELEASE}/{folder}/"
-    listing = text(base)
+    listing = listing_of(base)
     for pattern in patterns:
         found = [(tuple(int(n) for n in m.group(1).split(".")) if m.lastindex else (0,), unquote(h))
                  for h in re.findall(r'href="([^"]+)"', listing) if (m := re.fullmatch(pattern, unquote(h)))]
@@ -135,21 +143,28 @@ def release(group, folder, patterns):
             return [item(group, url, name=name, algo=algo, digest=digest, slot=slot)]
     raise LookupError(f"{folder}: nothing matches {patterns}")
 
-def llama_bin(label, pattern, manifest):
-    plat = pattern.split("-bin-")[1].split("\\")[0]           # e.g. "ubuntu-x64", "win-cpu-x64"
-    old = [e for k, e in manifest.items() if k.startswith("llama-bin-" + plat)]
+def llama_bin(label, manifest):
+    token, pattern = LLAMA_ASSETS[label]
+    old = [e for k, e in manifest.items() if k.startswith("llama-bin-" + token)]
     if LLAMA_MAX_AGE_DAYS and any(
             (datetime.now(timezone.utc) - datetime.fromisoformat(e["fetched"])).days < LLAMA_MAX_AGE_DAYS for e in old):
         return []                                  # fresh enough; releases appear almost daily
     if "r" not in _llama_release:
         _llama_release["r"] = json.loads(text(LLAMA_API))
-    for a in _llama_release["r"].get("assets", []):
-        if re.fullmatch(pattern, a["name"]):
-            digest = (a.get("digest") or "").removeprefix("sha256:") or None
-            return [item("readers", a["browser_download_url"], name=a["name"], size=a["size"],
-                         algo="sha256" if digest else None, digest=digest,
-                         slot=re.sub(r"-b\d+-", "-", a["name"]))]
-    raise LookupError(f"llama.cpp release has no asset for {label}")
+    releases = _llama_release["r"]
+    if isinstance(releases, dict):                 # GitHub answers errors (e.g. rate limit) as an object
+        raise LookupError(f"GitHub API said: {releases.get('message', releases)}")
+    # The newest release is often still being built and has no files yet, so scan several.
+    for rel in releases:
+        for a in rel.get("assets", []):
+            if re.fullmatch(pattern, a["name"]):
+                digest = (a.get("digest") or "").removeprefix("sha256:") or None
+                return [item("readers", a["browser_download_url"], name=a["name"], size=a["size"],
+                             algo="sha256" if digest else None, digest=digest,
+                             slot=re.sub(r"-b\d+-", "-", a["name"]))]
+    seen = [a["name"] for rel in releases[:2] for a in rel.get("assets", [])][:12]
+    raise LookupError(f"no llama.cpp asset for {label} in the last {len(releases)} releases; "
+                      f"file names seen: {seen or 'none (releases had no files)'}")
 
 def first_of(group, label, alternatives):
     errs = []
@@ -201,30 +216,59 @@ def llama_source():
     url = f"https://github.com/ggml-org/llama.cpp/archive/refs/tags/{tag}.tar.gz"
     return [item("software", url, name=f"llama.cpp-{tag}.tar.gz", slot="llama.cpp")]
 
+def _stem(p):
+    return re.split(r"[-_]\(", p)[0].replace("\\", "")
+
 def plan(groups, manifest):
-    jobs = [(g, lambda g=g, f=f, p=p: kiwix(g, f, p)) for g, f, p in ZIMS]
-    jobs = [("readers", lambda f=f, p=p: release("readers", f, p)) for f, p in READERS] + jobs
-    jobs += [("readers", lambda l=l, p=p: llama_bin(l, p, manifest)) for l, p in LLAMA_ASSETS.items()]
-    jobs += [("reference", lambda l=l, a=a: first_of("reference", l, a)) for l, a in DOCS]
-    jobs += [("models", lambda r=r, p=p: huggingface(r, p)) for r, p in MODELS]
-    jobs += [("maps", lambda: protomaps(manifest)),
-             ("maps", lambda: with_md5("maps", "https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf")),
-             ("maps", lambda: with_md5("maps", "https://download.geofabrik.de/europe/spain-latest.osm.pbf")),
-             ("software", debian), ("software", llama_source)]
+    jobs = [("readers", f"Kiwix {f}: {_stem(p[0])}", lambda f=f, p=p: release("readers", f, p)) for f, p in READERS]
+    jobs += [("readers", f"llama.cpp prebuilt: {l}", lambda l=l: llama_bin(l, manifest)) for l in LLAMA_ASSETS]
+    jobs += [(g, f"{f}: {_stem(p)}", lambda g=g, f=f, p=p: kiwix(g, f, p)) for g, f, p in ZIMS]
+    jobs += [("reference", f"{l} documentation", lambda l=l, a=a: first_of("reference", l, a)) for l, a in DOCS]
+    jobs += [("models", f"model {r}", lambda r=r, p=p: huggingface(r, p)) for r, p in MODELS]
+    jobs += [("maps", "Protomaps world map", lambda: protomaps(manifest)),
+             ("maps", "OpenStreetMap planet", lambda: with_md5("maps", "https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf")),
+             ("maps", "Spain map extract", lambda: with_md5("maps", "https://download.geofabrik.de/europe/spain-latest.osm.pbf")),
+             ("software", "Debian installer DVD", debian), ("software", "llama.cpp source", llama_source)]
+    jobs = [j for j in jobs if j[0] in groups]
     items, errors = [], []
-    for group, job in jobs:
-        if group in groups:
-            try:
-                items += job()
-            except Exception as e:
-                errors.append(f"[{group}] {e}")
+    for n, (group, label, job) in enumerate(jobs, 1):
+        print(f"[{n}/{len(jobs)}] {label} ...", flush=True)
+        try:
+            got = job()
+            items += got
+            for i in got:
+                print(f"    -> {i['name']}  ({i['size']/1e9:.2f} GB)", flush=True)
+            if not got:
+                print("    -> nothing to do (recent enough)", flush=True)
+        except Exception as e:
+            errors.append(f"[{group}] {label}: {e}")
+            print(f"    -> COULD NOT RESOLVE: {e}", flush=True)
     return items, errors
 
-def file_hash(path, algo):
+_hashes = {}
+def file_hash(path, algo, show=False):
+    st = os.stat(path)
+    key = (str(path), algo, st.st_size, st.st_mtime_ns)
+    if key not in _hashes:                 # hash each unchanged file once per run
+        _hashes[key] = _file_hash(path, algo, show)
+    return _hashes[key]
+
+def _file_hash(path, algo, show=False):
     h = hashlib.new(algo)
+    total = os.path.getsize(path)
+    show = show and total > (256 << 20)
+    if show:
+        print(f"  hashing {Path(path).name} ({total/1e9:.1f} GB) ...", flush=True)
+    done, last = 0, -1
     with open(path, "rb") as f:
         while chunk := f.read(8 << 20):
             h.update(chunk)
+            done += len(chunk)
+            if show and done * 10 // total != last:
+                last = done * 10 // total
+                print(f"\r  hashing {Path(path).name}: {last*10}%", end="", flush=True)
+    if show:
+        print(f"\r  hashing {Path(path).name}: done      ", flush=True)
     return h.hexdigest()
 
 def load_manifest(root):
@@ -245,8 +289,17 @@ def status(it, m, root):
         return "current"
     if e:
         return "update"
-    if path.exists() and it["digest"] and file_hash(path, it["algo"]) == it["digest"].lower():
-        return "adopt"
+    if path.exists() and it["digest"]:
+        got = file_hash(path, it["algo"], show=True)
+        if got == it["digest"].lower():
+            print("  checksum matches the publisher's: can be adopted without downloading", flush=True)
+            return "adopt"
+        print(f"  checksum DOES NOT match the publisher's ({it['algo']}):\n"
+              f"    file      {got}\n    published {it['digest'].lower()}\n"
+              f"    the file is probably incomplete or corrupt; it will be downloaded again", flush=True)
+        return "mismatch"
+    if path.exists():
+        print("  file exists but the publisher gives no checksum, so it cannot be verified; it will be downloaded again", flush=True)
     return "new"
 
 def download(it, root, tries=8):
@@ -282,9 +335,9 @@ def download(it, root, tries=8):
     if it["size"] and part.stat().st_size != it["size"]:
         raise IOError("size mismatch; run again")
     print("  verifying...")
-    sha = file_hash(part, "sha256")
+    sha = file_hash(part, "sha256", show=True)
     if it["digest"]:
-        got = sha if it["algo"] == "sha256" else file_hash(part, it["algo"])
+        got = sha if it["algo"] == "sha256" else file_hash(part, it["algo"], show=True)
         if got != it["digest"].lower():
             part.unlink()
             raise IOError("CHECKSUM FAILED, file deleted; run again")
@@ -315,10 +368,12 @@ def sync(items, root, delete_old=False):
         st = status(it, m, root)
         if st == "current":
             continue
-        print(f"\n[{st.upper()}] {it['name']}")
+        print(f"\n[{ {'adopt': 'ADOPTING', 'mismatch': 'REPLACING BAD FILE'}.get(st, st.upper()) }] {it['name']}")
         try:
             old = m.get(it["slot"])
-            sha = file_hash(root / it["group"] / it["name"], "sha256") if st == "adopt" else download(it, root)
+            sha = file_hash(root / it["group"] / it["name"], "sha256", show=True) if st == "adopt" else download(it, root)
+            if st == "adopt":
+                print("  adopted: recorded in the drive's manifest, nothing downloaded", flush=True)
             m[it["slot"]] = dict(group=it["group"], name=it["name"], digest=it["digest"], sha256=sha,
                                  size=it["size"], fetched=datetime.now(timezone.utc).isoformat())
             save_manifest(root, m)
@@ -403,7 +458,8 @@ def verify(root):
     m, bad = load_manifest(root), 0
     for e in sorted(m.values(), key=lambda e: e["name"]):
         p = root / e["group"] / e["name"]
-        ok = p.exists() and file_hash(p, "sha256") == e["sha256"]
+        print(f"checking {e['group']}/{e['name']} ...", flush=True)
+        ok = p.exists() and file_hash(p, "sha256", show=True) == e["sha256"]
         bad += not ok
         print("OK  " if ok else "BAD ", f"{e['group']}/{e['name']}")
     return 1 if bad else 0
@@ -429,16 +485,27 @@ def main():
         MAP_MAX_AGE_DAYS = 0
     if a.refresh_llama:
         LLAMA_MAX_AGE_DAYS = 0
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except AttributeError:
+        pass
     a.dest.mkdir(parents=True, exist_ok=True)
     m = load_manifest(a.dest)
+    print(f"Drive: {a.dest}  ({len(m)} files recorded)")
+    print("Step 1 of 3: finding the newest version of each file (contacts several websites; a few minutes) ...")
     items, errors = plan(chosen, m)
+    print(f"\nStep 2 of 3: comparing with what is on the drive (hashing files only if they are unrecorded) ...")
     items.sort(key=lambda i: groups.index(i["group"]))   # most important first
     todo = 0
     for i in items:
         st = status(i, m, a.dest)
-        if st in ("new", "update"):
+        if st in ("new", "update", "mismatch"):
             todo += i["size"]
-        print(f"{st.upper():8} {i['group']:10} {i['size']/1e9:8.2f} GB  {i['name']}")
+        word = {"adopt": "ADOPT", "mismatch": "BADFILE"}.get(st, st.upper())
+        print(f"{word:8} {i['group']:10} {i['size']/1e9:8.2f} GB  {i['name']}"
+              + {"adopt": "   <- already on the drive, checksum OK, will be recorded (no download)",
+                 "mismatch": "   <- on the drive but checksum differs, will be downloaded again"}.get(st, ""))
+    print("\nStep 3 of 3: " + ("summary (dry run, nothing will be downloaded)" if a.dry_run else "downloading"))
     free = shutil.disk_usage(a.dest).free
     print(f"\nTo download: {todo/1e9:.0f} GB. Free: {free/1e9:.0f} GB."
           + ("" if a.delete_old else " (Old versions are kept in _superseded/ and use space until you delete them.)"))

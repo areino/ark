@@ -64,7 +64,7 @@ Aim for **4 TB** if you can afford it. 2 TB leaves little room for updates.
 ## 3. `ark.py`: build and update the library
 
 ```
-python3 ark.py /mnt/ark --dry-run            # list files, sizes, NEW / UPDATE / current
+python3 ark.py /mnt/ark --dry-run            # list files, sizes, NEW / UPDATE / ADOPT / current
 python3 ark.py /mnt/ark                      # download everything
 python3 ark.py /mnt/ark --only survival,maps # some groups only
 python3 ark.py /mnt/ark --verify             # re-check every file on the drive
@@ -111,13 +111,41 @@ Safe to re-run any time: interrupted downloads resume, and updates are detected.
   by hand.
 - Run every 3 to 6 months. Kiwix files are rebuilt every few months.
 
+### What the output looks like
+
+The first run takes several minutes before the download starts, because it contacts about 40
+sources. Progress is printed as it goes:
+
+1. **Step 1 of 3**: finds the newest version of everything. One line per item,
+   `[n/total] label ...`, then `-> filename (size)` or `COULD NOT RESOLVE` with the reason.
+   Large Kiwix folder listings are announced ("fetching folder listing ...") and fetched
+   only once per run.
+2. **Step 2 of 3**: compares with the drive. Files already recorded are not re-read. Unrecorded
+   files with a matching name are hashed, with a percentage for files over 256 MB.
+3. **Step 3 of 3**: summary and download. Each file shows its status, then download progress
+   and a final verification.
+
+Status words:
+
+| Status | Meaning |
+|---|---|
+| `NEW` | Not on the drive; will be downloaded |
+| `UPDATE` | A newer version exists; the old one goes to `_superseded/` afterwards |
+| `current` | Up to date |
+| `ADOPT` | Already on the drive, checksum matches the publisher's; recorded without downloading |
+| `BADFILE` | On the drive but the checksum differs; it will be downloaded again |
+
 ### Downloading big files by torrent instead
 
-1. Put the finished file in its group folder (for example `reference/`) with the **exact
-   filename** shown by `--dry-run`.
-2. Run `ark.py`. It hashes the file and compares it to the checksum the publisher lists. A match
-   shows `ADOPT` and is added to the record without downloading. A mismatch shows `NEW` and is
-   downloaded again.
+1. Put the finished file in its group folder (for example `books/`) with the **exact
+   filename** shown by `--dry-run` (it ends in `.zim`, not `.zip`).
+2. Run `ark.py`. It hashes the file once and compares it to the checksum the publisher lists:
+   - Match: prints "checksum matches the publisher's", shows `ADOPT`, and records it
+     ("adopted: recorded in the drive's manifest, nothing downloaded").
+   - Mismatch: prints your hash and the published one, shows `BADFILE`, and downloads it again.
+     The usual cause is a torrent that hasn't finished or a copy that was cut short. Check that
+     the torrent client shows 100% and that its own recheck passes, then run again.
+   - No published checksum: says the file can't be verified and downloads it.
 
 Limits: a different date in the filename isn't adopted; files with no publisher checksum
 (Protomaps map, llama.cpp source) can't be adopted. Hashing 100 GB takes minutes.
@@ -127,7 +155,10 @@ Limits: a different date in the filename isn't adopted; files with no publisher 
 - The DevDocs filenames (Python, C, PHP, HTTP docs) are best guesses. Python and PHP have
   fallbacks; C and HTTP do not.
 - The llama.cpp release filenames follow the project's build workflow but were not checked
-  against a live release.
+  against a live release. The lookup scans the 10 newest releases (the newest is often still
+  building with no files), skips any without a matching file, and on failure prints GitHub's
+  error message (for example a rate limit) and the file names it saw. macOS Intel builds may no
+  longer be published; if only that line fails, ignore it.
 - Protomaps and llama.cpp source have no publisher checksum, so only a local one is recorded.
 
 ---
