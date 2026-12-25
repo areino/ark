@@ -19,7 +19,7 @@ lines starting `COULD NOT RESOLVE`.
 | `askzim.py` | Ask a local language model questions, answered from the offline library |
 | `ark-sync.sh` | Mirrors chosen personal folders from Proton Drive onto the drive (via rclone) |
 | `Books index.html` | Table of all personal books (category, title, author, format, link to file) |
-| `start.sh`, `start.bat`, `README.txt` | Written onto the drive by `ark.py`: one-click launchers and a short "start here" |
+| `start.sh`, `start.bat`, `start-maps.sh`, `start-maps.bat`, `README.txt` | Written onto the drive by `ark.py`: one-click launchers for the library and the map, and a short "start here" |
 
 Requirements: Python 3.9+ (standard library only) for `ark.py` and `askzim.py`; `bash`, `rclone`
 and `flock` (Linux) for `ark-sync.sh`. Format the drive **exFAT** (any OS) or **ext4**
@@ -37,11 +37,11 @@ and `flock` (Linux) for `ark-sync.sh`. Format the drive **exFAT** (any OS) or **
 | Reference: Wikipedia (EN, ES), Wiktionary, Stack Overflow, programming docs | ~300 |
 | Books and textbooks: Gutenberg, LibreTexts | ~300 |
 | Courses and how-to video | ~300 (not automated) |
-| Maps: whole planet plus detailed Spain | ~200 |
-| Software and source code | ~200 |
+| Maps: whole planet (Protomaps), plus the offline viewer | ~125 |
+| Software and source code (incl. Kali everything, ~15) | ~215 |
 | Art, music scores and recordings | ~300 (not automated) |
 | Local language models | ~100 |
-| **Total, leaving about 250 GB spare** | **~1,750** |
+| **Total, leaving about 325 GB spare** | **~1,675** |
 
 Aim for **4 TB** if you can afford it. 2 TB leaves little room for updates.
 
@@ -80,8 +80,8 @@ Safe to re-run any time: interrupted downloads resume, and updates are detected.
 | `survival` | English Wikipedia medicine, iFixit repair guides |
 | `reference` | English and Spanish Wikipedia (maxi, with images), English and Spanish Wiktionary, Stack Overflow, Python/C/PHP/HTTP docs |
 | `books` | Project Gutenberg (English, Spanish), LibreTexts (bio, chem, eng, geo, human, math, med, phys) |
-| `maps` | Protomaps world tiles, OpenStreetMap planet PBF, Spain extract |
-| `software` | Debian installer DVD, llama.cpp source code |
+| `maps` | Protomaps world map (`.pmtiles`), plus the viewer: MapLibre, the PMTiles reader, the Protomaps map style, and its fonts and icons |
+| `software` | Debian installer DVD, llama.cpp source code, rclone (Linux x64, macOS arm64/x64, Windows x64), Tor Browser (Linux x86_64), VirtualBox for Debian 13 (`.deb`), Kali Linux installer "everything" (torrent only, see below) |
 | `models` | Three language models: small (Qwen3-4B), medium (Qwen4-35B-A3B), large (gpt-oss-120b) |
 
 ### Options
@@ -103,8 +103,7 @@ Safe to re-run any time: interrupted downloads resume, and updates are detected.
 - A newer version is downloaded and checked **first**; only then is the old one moved to
   `_superseded/` (or deleted with `--delete-old`). A failed or corrupt download never removes
   the old file.
-- Files that keep the same name (the planet and Spain maps) are detected by checksum change.
-  The Protomaps planet has a new dated name daily, so it refreshes only after 90 days.
+- The Protomaps planet has a new dated name daily, so it refreshes only after 90 days.
 - An update needs room for the new file while the old one still exists. On a nearly full drive
   use `--delete-old`, `--only`, or clear `_superseded/` first.
 - If DevDocs moves from, say, Python 3.13 to 3.14, it counts as a new file; delete the old one
@@ -134,21 +133,47 @@ Status words:
 | `current` | Up to date |
 | `ADOPT` | Already on the drive, checksum matches the publisher's; recorded without downloading |
 | `BADFILE` | On the drive but the checksum differs; it will be downloaded again |
+| `TORRENT` | Published by torrent only (Kali everything); you download it, the script adopts it |
 
 ### Downloading big files by torrent instead
 
 1. Put the finished file in its group folder (for example `books/`) with the **exact
    filename** shown by `--dry-run` (it ends in `.zim`, not `.zip`).
 2. Run `ark.py`. It hashes the file once and compares it to the checksum the publisher lists:
-   - Match: prints "checksum matches the publisher's", shows `ADOPT`, and records it
-     ("adopted: recorded in the drive's manifest, nothing downloaded").
+   - Match: prints "checksum matches the publisher's", shows `ADOPT`, and records it in
+     the manifest straight away, even on `--dry-run` (only the manifest is written). The
+     next run shows it as `current` and does not hash it again.
    - Mismatch: prints your hash and the published one, shows `BADFILE`, and downloads it again.
      The usual cause is a torrent that hasn't finished or a copy that was cut short. Check that
      the torrent client shows 100% and that its own recheck passes, then run again.
    - No published checksum: says the file can't be verified and downloads it.
 
+### Kali Linux "everything" (torrent only)
+
+Kali publishes its offline "installer everything" image (more than 9 GB, every Kali tool, for
+installing with no network) **only by BitTorrent**, so `ark.py` can't download it itself.
+
+1. A run downloads the small `.torrent` file into `software/` and shows the ISO as `TORRENT`.
+2. Open that `.torrent` in a torrent client and save the ISO into `software/`, keeping its name.
+3. Run `ark.py` again. It checks the ISO against Kali's published SHA-256 and shows `ADOPT`.
+   If it's unfinished it stays `TORRENT` with a "does not match" note; it is never re-downloaded.
+
+When Kali releases a new version, the new `.torrent` arrives and the old ISO stays on the drive
+until you've fetched and adopted the new one; then the old one goes to `_superseded/`. The
+script checks the SHA-256 over HTTPS but not Kali's PGP signature (`SHA256SUMS.gpg`); verify it
+once on a trusted machine. The Live "everything" image isn't included.
+
+### VirtualBox on Debian
+
+`ark.py` fetches the VirtualBox `.deb` for Debian 13 ("trixie"), the release of the Debian DVD on
+the drive, and checks it against VirtualBox's `SHA256SUMS`. Install it offline with
+`sudo apt install ./software/virtualbox-*.deb`, with the Debian DVD added as a package source
+(`apt-cdrom add`) so its dependencies can be found. VirtualBox also builds a kernel module, which
+needs the `linux-headers` package for your kernel. Change `VBOX_DEBIAN` in `ark.py` if you use
+another Debian release. The Extension Pack is not included.
+
 Limits: a different date in the filename isn't adopted; files with no publisher checksum
-(Protomaps map, llama.cpp source) can't be adopted. Hashing 100 GB takes minutes.
+(Protomaps map, map fonts and icons, llama.cpp source) can't be adopted. Hashing 100 GB takes minutes.
 
 ### Known unverified points
 
@@ -159,7 +184,16 @@ Limits: a different date in the filename isn't adopted; files with no publisher 
   building with no files), skips any without a matching file, and on failure prints GitHub's
   error message (for example a rate limit) and the file names it saw. macOS Intel builds may no
   longer be published; if only that line fails, ignore it.
-- Protomaps and llama.cpp source have no publisher checksum, so only a local one is recorded.
+- rclone is resolved from `downloads.rclone.org/version.txt` and that release's `SHA256SUMS`; Tor
+  Browser from the `dist.torproject.org/torbrowser/` folder listing and its
+  `sha256sums-signed-build.txt` (the newest folder is skipped if its checksums aren't up yet). Both
+  were tested against mock servers only, since the build sandbox can't reach those sites.
+  The script checks the SHA-256 over HTTPS but does **not** check the PGP signatures. For Tor
+  Browser, verify the `.asc` signature once on a trusted machine before relying on it.
+- The Kali torrent file names and the VirtualBox Debian file names follow the published folder
+  layouts but were tested only against a mock server.
+- Protomaps, the map fonts and icons, and llama.cpp source have no publisher checksum, so only a
+  local one is recorded. The viewer libraries are checked against npm's SHA-512.
 
 ---
 
@@ -179,8 +213,27 @@ Kiwix stores content as `.zim` files. Interfaces:
 those in `_superseded/`. The Linux launcher is tested with a stand-in server; **`start.bat` has
 not been run on Windows and the macOS path is untested.**
 
-Not covered by Kiwix: the maps (need a separate viewer, **not included**), models (run through
-llama.cpp), and installers.
+Not covered by Kiwix: the maps (see below), models (run through llama.cpp), and installers.
+
+### The world map
+
+The map is not part of Kiwix. It's a single `.pmtiles` file in `maps/`, shown by a small web page
+that `ark.py` builds in `maps/viewer/` from the downloaded libraries, fonts and icons.
+
+1. Run `start-maps.sh` (Linux/macOS) or `start-maps.bat` (Windows).
+2. Open `http://localhost:8090/viewer/index.html`. It starts over Spain. Use the menus to change
+   the label language (English/Español) and the colours. The address keeps your view, so
+   bookmarks work. Phones on the same Wi-Fi can use `http://<this computer's IP>:8090/viewer/index.html`.
+
+The launchers serve `maps/` with **rclone** from `software/`, so download the `software` group
+too (or have rclone installed). Run the library and the map together: they use ports 8080 and 8090.
+Opening `index.html` directly as a file does not work; it must go through the launcher.
+
+Tested with a small test map, the real libraries, rclone and Chrome on Linux. `start-maps.bat`
+and the macOS path have not been run. The map shows streets and place names, but has no
+search box and no routing: for turn-by-turn directions on a phone, use Organic Maps or OsmAnd with their own offline downloads.
+The OpenStreetMap `.osm.pbf` files are no longer downloaded. If they're still on your drive,
+delete them from `maps/`; the next run forgets them.
 
 ---
 
@@ -278,14 +331,15 @@ drive mounts elsewhere, change the path box at the top (for example `E:/personal
   _logs/                     sync logs
   .ark-manifest.json         record of every file (don't edit)
   SHA256SUMS                 regenerated from the record (don't edit)
-  start.sh  start.bat  README.txt  askzim.py
+  maps/viewer/               offline map page, rebuilt by ark.py
+  start.sh  start.bat  start-maps.sh  start-maps.bat  README.txt  askzim.py
 ```
 
 ---
 
 ## 9. Not included (yet)
 
-Art (public-domain museum images), music recordings and scores, video courses, a map viewer,
+Art (public-domain museum images), music recordings and scores, video courses, map routing,
 a full Debian package mirror, the macOS Kiwix desktop app and the phone apps. The drive also
 holds nothing of yours until you add it: family photos, documents, contacts, local information.
 
